@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "name": "agent-browser-bridge",
+  "version": "1.0.0",
+  "description": "CDP bridge server for the Agent Browser Chrome extension",
+  "type": "module",
+  "scripts": {
+    "start": "node bridge.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.19.0"
+  }
+}

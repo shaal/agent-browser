@@ -8,8 +8,7 @@
     "dist",
     "bin",
     "scripts",
-    "skills",
-    "chrome-extension"
+    "skills"
   ],
   "bin": {
     "agent-browser": "./bin/agent-browser.js"

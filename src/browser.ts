@@ -19,6 +19,7 @@ import os from 'node:os';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import type { LaunchCommand } from './types.js';
 import { type RefMap, type EnhancedSnapshot, getEnhancedSnapshot, parseRef } from './snapshot.js';
+import { ExtensionBridge, DEFAULT_BRIDGE_PORT } from './extension-bridge.js';
 
 // Screencast frame data from CDP
 export interface ScreencastFrame {
@@ -96,6 +97,9 @@ export class BrowserManager {
   private screencastSessionId: number = 0;
   private frameCallback: ((frame: ScreencastFrame) => void) | null = null;
   private screencastFrameHandler: ((params: any) => void) | null = null;
+
+  // Extension bridge for connecting to user's Chrome via extension
+  private extensionBridge: ExtensionBridge | null = null;
 
   // Video recording (Playwright native)
   private recordingContext: BrowserContext | null = null;
@@ -1013,6 +1017,71 @@ export class BrowserManager {
   }
 
   /**
+   * Connect to user's Chrome browser via the Agent Browser Bridge extension.
+   * Starts a bridge server that acts as a CDP proxy between Playwright and the extension.
+   *
+   * The extension uses chrome.debugger API to forward CDP commands to browser tabs,
+   * allowing agent-browser to control an existing Chrome session.
+   */
+  private async connectViaExtension(): Promise<void> {
+    const bridgePort = process.env.AGENT_BROWSER_EXTENSION_PORT
+      ? parseInt(process.env.AGENT_BROWSER_EXTENSION_PORT, 10)
+      : DEFAULT_BRIDGE_PORT;
+
+    // Start the bridge server
+    this.extensionBridge = new ExtensionBridge(bridgePort);
+    await this.extensionBridge.start();
+
+    console.error(
+      `Extension bridge started on port ${bridgePort}. Waiting for Chrome extension to connect...`
+    );
+
+    // Wait for the Chrome extension to connect
+    await this.extensionBridge.waitForExtension();
+
+    console.error('Chrome extension connected. Connecting Playwright via CDP...');
+
+    // Connect Playwright via CDP to the bridge server
+    const cdpUrl = `http://127.0.0.1:${bridgePort}`;
+    const browser = await chromium.connectOverCDP(cdpUrl).catch((err) => {
+      throw new Error(
+        `Failed to connect Playwright to extension bridge: ${err.message}. ` +
+          'Make sure the Agent Browser Bridge extension is connected.'
+      );
+    });
+
+    const contexts = browser.contexts();
+    if (contexts.length === 0) {
+      throw new Error(
+        'No browser context found via extension. Make sure you have at least one open tab.'
+      );
+    }
+
+    const context = contexts[0];
+    const pages = context.pages().filter((page) => page.url());
+
+    if (pages.length === 0) {
+      throw new Error('No page found via extension. Make sure you have at least one open tab.');
+    }
+
+    this.browser = browser;
+    this.cdpEndpoint = cdpUrl;
+
+    for (const ctx of contexts) {
+      ctx.setDefaultTimeout(10000);
+      this.contexts.push(ctx);
+      this.setupContextTracking(ctx);
+    }
+
+    for (const page of pages) {
+      this.pages.push(page);
+      this.setupPageTracking(page);
+    }
+
+    this.activePageIndex = 0;
+  }
+
+  /**
    * Launch the browser with the specified options
    * If already launched, this is a no-op (browser stays open)
    */
@@ -1074,6 +1143,12 @@ export class BrowserManager {
     // Kernel: requires explicit opt-in via -p kernel flag or AGENT_BROWSER_PROVIDER=kernel
     if (provider === 'kernel') {
       await this.connectToKernel();
+      return;
+    }
+
+    // Extension: connect to user's existing Chrome via the Agent Browser Bridge extension
+    if (provider === 'extension') {
+      await this.connectViaExtension();
       return;
     }
 
@@ -1882,6 +1957,12 @@ export class BrowserManager {
         await this.browser.close().catch(() => {});
         this.browser = null;
       }
+    }
+
+    // Clean up extension bridge
+    if (this.extensionBridge) {
+      await this.extensionBridge.stop().catch(() => {});
+      this.extensionBridge = null;
     }
 
     this.pages = [];

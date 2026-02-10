@@ -31,6 +31,7 @@ Thumbs.db
 *.png
 *.jpeg
 *.jpg
+!chrome-extension/icons/*.png
 
 # Package manager
 package-lock.json
